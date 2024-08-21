@@ -50,6 +50,8 @@
 #include "utils/memutils.h"
 #include "utils/varlena.h"
 
+void		(*Custom_XLogReaderRoutines)(XLogReaderRoutine *xlr);
+
 /* data for errcontext callback */
 typedef struct LogicalErrorCallbackState
 {
@@ -283,6 +285,12 @@ StartupDecodingContext(List *output_plugin_options,
 
 		LoadOutputPlugin(&ctx->callbacks, plugin);
 	}
+
+	/*
+	 * NEON: override page_read/segment_open/segment_close functions to support on-demand WAL download
+	 */
+	if (Custom_XLogReaderRoutines != NULL)
+		Custom_XLogReaderRoutines(xl_routine);
 
 	/*
 	 * Now that the slot's xmin has been set, we can announce ourselves as a
