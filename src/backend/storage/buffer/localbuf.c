@@ -198,7 +198,7 @@ FlushLocalBuffer(BufferDesc *bufHdr, SMgrRelation reln)
 	/* Find smgr relation for buffer */
 	if (reln == NULL)
 		reln = smgropen(BufTagGetRelFileLocator(&bufHdr->tag),
-						MyProcNumber);
+						MyProcNumber, RELPERSISTENCE_TEMP);
 
 	PageSetChecksum(localpage, bufHdr->tag.blockNum);
 
