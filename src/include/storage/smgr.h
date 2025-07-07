@@ -143,6 +143,11 @@ typedef struct f_smgr
 	/* NEON: test if this smgr is responsible for this relation */
 	bool		(*smgr_owns) (RelFileLocator rlocator, ProcNumber backend,
 							  char relpersistence);
+
+	/* NEON: Hooks to smgr for unlogged build phases */
+	void		(*smgr_start_unlogged_build) (SMgrRelation reln);
+	void		(*smgr_finish_unlogged_build_phase_1) (SMgrRelation reln);
+	void		(*smgr_end_unlogged_build) (SMgrRelation reln);
 } f_smgr;
 
 /* NEON: Hook for reading an SLRU segment from e.g. remote storage */
@@ -204,6 +209,11 @@ extern bool ProcessBarrierSmgrRelease(void);
 
 /* Neon: Allow on-demand download of SLRU segment data */
 extern bool smgr_read_slru_segment(const char *path, int64 segno);
+
+/* Neon: Change relpersistence for unlogged index builds */
+extern void smgr_start_unlogged_build(SMgrRelation reln);
+extern void	smgr_finish_unlogged_build_phase_1(SMgrRelation reln);
+extern void smgr_end_unlogged_build(SMgrRelation reln);
 
 static inline void
 smgrread(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum,
