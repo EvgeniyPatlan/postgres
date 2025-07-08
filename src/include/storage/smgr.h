@@ -145,6 +145,10 @@ typedef struct f_smgr
 							  char relpersistence);
 } f_smgr;
 
+/* NEON: Alternative implementation of calculate_database_size(), to make it O(1) */
+typedef int64 (*dbsize_hook_type) (Oid dbOid);
+extern PGDLLIMPORT dbsize_hook_type dbsize_hook;
+
 extern PGDLLIMPORT const PgAioTargetInfo aio_smgr_target_info;
 
 extern SmgrId smgrregister(const f_smgr *smgr);
