@@ -2923,7 +2923,7 @@ _bt_endpoint(IndexScanDesc scan, ScanDirection dir)
 	Page		page;
 	BTPageOpaque opaque;
 	OffsetNumber start;
-	BlockNumber	parent;
+	BlockNumber	parent = P_NONE;
 
 	Assert(!BTScanPosIsValid(so->currPos));
 	Assert(!so->needPrimScan);
