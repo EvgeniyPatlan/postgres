@@ -680,7 +680,12 @@ read_stream_begin_impl(int flags,
 	stream->batch_mode = flags & READ_STREAM_USE_BATCHING;
 
 	#if !ASSUME_KERNEL_READAHEAD
-	flags &= ~READ_STREAM_SEQUENTIAL;
+	/*
+	 * NEON: temp relations are read from local files, where OS readahead
+	 * works, so keep READ_STREAM_SEQUENTIAL (no prefetch advice) for them.
+	 */
+	if (!SmgrIsTemp(smgr))
+		flags &= ~READ_STREAM_SEQUENTIAL;
 	#endif
 
 #ifdef USE_PREFETCH
