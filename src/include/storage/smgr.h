@@ -145,6 +145,10 @@ typedef struct f_smgr
 							  char relpersistence);
 } f_smgr;
 
+/* NEON: Hook for reading an SLRU segment from e.g. remote storage */
+typedef bool (*read_slru_segment_hook_type) (const char *path, int64 segno);
+extern read_slru_segment_hook_type read_slru_segment_hook;
+
 /* NEON: Alternative implementation of calculate_database_size(), to make it O(1) */
 typedef int64 (*dbsize_hook_type) (Oid dbOid);
 extern PGDLLIMPORT dbsize_hook_type dbsize_hook;
@@ -197,6 +201,9 @@ extern void smgrimmedsync(SMgrRelation reln, ForkNumber forknum);
 extern void smgrregistersync(SMgrRelation reln, ForkNumber forknum);
 extern void AtEOXact_SMgr(void);
 extern bool ProcessBarrierSmgrRelease(void);
+
+/* Neon: Allow on-demand download of SLRU segment data */
+extern bool smgr_read_slru_segment(const char *path, int64 segno);
 
 static inline void
 smgrread(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum,
