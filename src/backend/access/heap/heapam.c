@@ -2400,6 +2400,7 @@ heap_multi_insert(Relation relation, TupleTableSlot **slots, int ntuples,
 		bool		clear_all_visible = false;
 		bool		all_frozen_set = false;
 		bool		vmbuffer_modified pg_attribute_unused() = false;	/* NEON: VM not WAL-registered */
+		uint8		vmbits_before = 0;	/* NEON: see the COPY FREEZE prune record */
 		int			nthispage;
 
 		CHECK_FOR_INTERRUPTS();
@@ -2507,11 +2508,11 @@ heap_multi_insert(Relation relation, TupleTableSlot **slots, int ntuples,
 		{
 			PageSetAllVisible(page);
 			PageClearPrunable(page);
-			(void) visibilitymap_set(BufferGetBlockNumber(buffer),
-									 vmbuffer,
-									 VISIBILITYMAP_ALL_VISIBLE |
-									 VISIBILITYMAP_ALL_FROZEN,
-									 relation->rd_locator);
+			vmbits_before = visibilitymap_set(BufferGetBlockNumber(buffer),
+											  vmbuffer,
+											  VISIBILITYMAP_ALL_VISIBLE |
+											  VISIBILITYMAP_ALL_FROZEN,
+											  relation->rd_locator);
 		}
 
 		/*
@@ -2653,6 +2654,34 @@ heap_multi_insert(Relation relation, TupleTableSlot **slots, int ntuples,
 			recptr = XLogInsert(RM_NEON_ID, info);
 
 			PageSetLSN(page, recptr);
+
+			/*
+			 * NEON: the multi-insert record above is an RM_NEON record and
+			 * carries no VM block, so the VM bits set for COPY FREEZE would
+			 * reach the pageserver only with a later image of the VM page.
+			 * On 18 they were WAL-logged by a separate XLOG_HEAP2_VISIBLE
+			 * record. 19 has no such record, so log them with a prune record
+			 * that changes nothing on the heap page: the VM page is block 1
+			 * and XLHP_VM_ALL_VISIBLE is set, which is the only form in which
+			 * Neon accepts a VM block. As on 18, there is no conflict
+			 * horizon (HEAP_INSERT_FROZEN violates visibility rules on
+			 * purpose), and nothing is logged if the bits were already set.
+			 * log_heap_prune_and_freeze() stamps the heap and VM pages.
+			 */
+			if (all_frozen_set &&
+				vmbits_before != (VISIBILITYMAP_ALL_VISIBLE |
+								  VISIBILITYMAP_ALL_FROZEN))
+				log_heap_prune_and_freeze(relation, buffer,
+										  vmbuffer,
+										  VISIBILITYMAP_ALL_VISIBLE |
+										  VISIBILITYMAP_ALL_FROZEN,
+										  InvalidTransactionId,
+										  false,	/* no cleanup lock */
+										  PRUNE_VACUUM_SCAN,
+										  NULL, 0,	/* frozen */
+										  NULL, 0,	/* redirected */
+										  NULL, 0,	/* dead */
+										  NULL, 0); /* unused */
 		}
 
 		END_CRIT_SECTION();
