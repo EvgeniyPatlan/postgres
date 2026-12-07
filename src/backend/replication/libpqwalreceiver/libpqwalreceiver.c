@@ -152,9 +152,9 @@ libpqrcv_connect(const char *conninfo, bool replication, bool logical,
 {
 	WalReceiverConn *conn;
 /* BEGIN_NEON */
+	char	   *password = NULL;
 	const char *keys[7];
 	const char *vals[7];
-	char * neon_auth_token = NULL;
 /* END_NEON */
 	int			i = 0;
 	char	   *options_val = NULL;
@@ -250,18 +250,18 @@ libpqrcv_connect(const char *conninfo, bool replication, bool logical,
 	vals[i] = appname;
 
 /* BEGIN_NEON */
-	if (pg_strcasecmp(appname, "walreceiver") == 0)
+	/*
+	 * We use the output GetWalRcvPassword_hook for the password because
+	 * conninfo strings are limited to MAXCONNINFO in length. Our tokens can
+	 * make the connection info larger than the limit.
+	 */
+	if (pg_strcasecmp(appname, "walreceiver") == 0 && GetWalRcvPassword_hook)
 	{
-		neon_auth_token = getenv("NEON_AUTH_TOKEN");
-		if (neon_auth_token != NULL)
+		password = GetWalRcvPassword_hook();
+		if (password && password[0] != '\0')
 		{
-			elog(LOG, "Use NEON_AUTH_TOKEN to connect");
 			keys[++i] = "password";
-			vals[i] = neon_auth_token;
-		}
-		else
-		{
-			elog(LOG, "NEON_AUTH_TOKEN is undefined in the environment");
+			vals[i] = password;
 		}
 	}
 /* END_NEON */
@@ -279,6 +279,8 @@ libpqrcv_connect(const char *conninfo, bool replication, bool logical,
 						"received message via replication");
 	libpqsrv_connect_complete(conn->streamConn,
 							  WAIT_EVENT_LIBPQWALRECEIVER_CONNECT);
+	if (password)
+		pfree(password);
 
 	if (options_val != NULL)
 		pfree(options_val);
