@@ -64,6 +64,7 @@
 #include "storage/read_stream.h"
 #include "storage/smgr.h"
 #include "storage/standby.h"
+#include "replication/walsender.h"
 #include "utils/memdebug.h"
 #include "utils/ps_status.h"
 #include "utils/rel.h"
@@ -796,7 +797,7 @@ PrefetchBuffer(Relation reln, ForkNumber forkNum, BlockNumber blockNum)
 	Assert(RelationIsValid(reln));
 	Assert(BlockNumberIsValid(blockNum));
 
-	if (RelationUsesLocalBuffers(reln))
+	if (RelationUsesLocalBuffers(reln) || am_wal_redo_postgres)
 	{
 		/* see comments in ReadBuffer_common */
 		if (RELATION_IS_OTHER_TEMP(reln))
@@ -940,7 +941,8 @@ ReadBufferExtended(Relation reln, ForkNumber forkNum, BlockNumber blockNum,
 	 * miss.  The other-session temp-relation check is enforced by
 	 * ReadBuffer_common().
 	 */
-	buf = ReadBuffer_common(reln, RelationGetSmgr(reln), 0,
+	buf = ReadBuffer_common(reln, RelationGetSmgr(reln),
+							RelationGetSmgr(reln)->smgr_relpersistence,
 							forkNum, blockNum, mode, strategy);
 
 	return buf;
@@ -1019,8 +1021,12 @@ ExtendBufferedRelBy(BufferManagerRelation bmr,
 	Assert(bmr.smgr == NULL || bmr.relpersistence != '\0');
 	Assert(extend_by > 0);
 
+	/*
+	 * NEON: take the persistence from the smgr relation, which Neon keeps up
+	 * to date (for example during an unlogged build), not from the relcache.
+	 */
 	if (bmr.relpersistence == '\0')
-		bmr.relpersistence = bmr.rel->rd_rel->relpersistence;
+		bmr.relpersistence = RelationGetSmgr(bmr.rel)->smgr_relpersistence;
 
 	return ExtendBufferedRelCommon(bmr, fork, strategy, flags,
 								   extend_by, InvalidBlockNumber,
@@ -1052,8 +1058,12 @@ ExtendBufferedRelTo(BufferManagerRelation bmr,
 	Assert(bmr.smgr == NULL || bmr.relpersistence != '\0');
 	Assert(extend_to != InvalidBlockNumber && extend_to > 0);
 
+	/*
+	 * NEON: take the persistence from the smgr relation, which Neon keeps up
+	 * to date (for example during an unlogged build), not from the relcache.
+	 */
 	if (bmr.relpersistence == '\0')
-		bmr.relpersistence = bmr.rel->rd_rel->relpersistence;
+		bmr.relpersistence = RelationGetSmgr(bmr.rel)->smgr_relpersistence;
 
 	/*
 	 * If desired, create the file if it doesn't exist.  If
@@ -1146,7 +1156,14 @@ ZeroAndLockBuffer(Buffer buffer, ReadBufferMode mode, bool already_valid)
 {
 	BufferDesc *bufHdr;
 	bool		need_to_zero;
-	bool		isLocalBuf = BufferIsLocal(buffer);
+
+	/*
+	 * wal_redo postgres is working in single user mode, we do not need to
+	 * synchronize access to shared buffer, so let's use local buffers instead.
+	 * Note that this implies that when am_wal_redo_postgres is set, we always
+	 * use local buffers.
+	 */
+	bool		isLocalBuf = BufferIsLocal(buffer) || am_wal_redo_postgres;
 	StartBufferIOResult sbres;
 
 	Assert(mode == RBM_ZERO_AND_LOCK || mode == RBM_ZERO_AND_CLEANUP_LOCK);
@@ -1253,7 +1270,7 @@ PinBufferForBlock(Relation rel,
 									   smgr->smgr_rlocator.locator.relNumber,
 									   smgr->smgr_rlocator.backend);
 
-	if (persistence == RELPERSISTENCE_TEMP)
+	if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 		bufHdr = LocalBufferAlloc(smgr, forkNum, blockNum, foundPtr);
 	else
 		bufHdr = BufferAlloc(smgr, persistence, forkNum, blockNum,
@@ -1324,7 +1341,7 @@ ReadBuffer_common(Relation rel, SMgrRelation smgr, char smgr_persistence,
 	}
 
 	if (rel)
-		persistence = rel->rd_rel->relpersistence;
+		persistence = smgr_persistence;
 	else
 		persistence = smgr_persistence;
 
@@ -1335,7 +1352,7 @@ ReadBuffer_common(Relation rel, SMgrRelation smgr, char smgr_persistence,
 		IOContext	io_context;
 		IOObject	io_object;
 
-		if (persistence == RELPERSISTENCE_TEMP)
+		if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 		{
 			io_context = IOCONTEXT_NORMAL;
 			io_object = IOOBJECT_TEMP_RELATION;
@@ -1399,7 +1416,7 @@ StartReadBuffersImpl(ReadBuffersOperation *operation,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot access temporary tables of other sessions")));
 
-	if (operation->persistence == RELPERSISTENCE_TEMP)
+	if (operation->persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 	{
 		io_context = IOCONTEXT_NORMAL;
 		io_object = IOOBJECT_TEMP_RELATION;
@@ -1700,7 +1717,7 @@ TrackBufferHit(IOObject io_object, IOContext io_context,
 									  smgr->smgr_rlocator.backend,
 									  true);
 
-	if (persistence == RELPERSISTENCE_TEMP)
+	if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 		pgBufferUsage.local_blks_hit += 1;
 	else
 		pgBufferUsage.shared_blks_hit += 1;
@@ -1771,7 +1788,7 @@ WaitReadBuffers(ReadBuffersOperation *operation)
 	IOObject	io_object;
 	bool		needed_wait = false;
 
-	if (operation->persistence == RELPERSISTENCE_TEMP)
+	if (operation->persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 	{
 		io_context = IOCONTEXT_NORMAL;
 		io_object = IOOBJECT_TEMP_RELATION;
@@ -1962,7 +1979,7 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 	instr_time	io_start;
 	StartBufferIOResult status;
 
-	if (persistence == RELPERSISTENCE_TEMP)
+	if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 	{
 		io_context = IOCONTEXT_NORMAL;
 		io_object = IOOBJECT_TEMP_RELATION;
@@ -2103,6 +2120,16 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 		return true;
 	}
 
+	/* NEON: the smgr must carry the persistence the buffers were read with */
+	if (operation->smgr->smgr_relpersistence != operation->persistence)
+	{
+		SMgrRelation reln = operation->smgr;
+
+		operation->smgr = smgropen(reln->smgr_rlocator.locator,
+								   reln->smgr_rlocator.backend,
+								   operation->persistence);
+	}
+
 	Assert(io_buffers[0] == buffers[nblocks_done]);
 	io_pages[0] = BufferGetBlock(buffers[nblocks_done]);
 	io_buffers_len = 1;
@@ -2141,7 +2168,7 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 	pgaio_io_set_handle_data_32(ioh, (uint32 *) io_buffers, io_buffers_len);
 
 	pgaio_io_register_callbacks(ioh,
-								persistence == RELPERSISTENCE_TEMP ?
+								(persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres) ?
 								PGAIO_HCB_LOCAL_BUFFER_READV :
 								PGAIO_HCB_SHARED_BUFFER_READV,
 								flags);
@@ -2164,7 +2191,7 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 	pgstat_count_io_op_time(io_object, io_context, IOOP_READ,
 							io_start, 1, io_buffers_len * BLCKSZ);
 
-	if (persistence == RELPERSISTENCE_TEMP)
+	if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 		pgBufferUsage.local_blks_read += io_buffers_len;
 	else
 		pgBufferUsage.shared_blks_read += io_buffers_len;
@@ -2774,7 +2801,7 @@ ExtendBufferedRelCommon(BufferManagerRelation bmr,
 										 BMR_GET_SMGR(bmr)->smgr_rlocator.backend,
 										 extend_by);
 
-	if (bmr.relpersistence == RELPERSISTENCE_TEMP)
+	if (bmr.relpersistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 	{
 		/*
 		 * Reject attempts to extend non-local temporary relations; we have no
@@ -3532,6 +3559,49 @@ UnpinBufferNoOwner(BufferDesc *buf)
 			WakePinCountWaiter(buf);
 
 		ForgetPrivateRefCountEntry(ref);
+
+		/*
+		 * NEON: with neon_test_evict, evict the page as soon as nobody has it
+		 * pinned, for better test coverage of page reconstruction.
+		 */
+		if (neon_test_evict && !InRecovery)
+		{
+			uint64		buf_state;
+
+			/*
+			 * PinBuffer_Locked() needs both of these, and neither may be done
+			 * while the buffer header spinlock is held.
+			 */
+			ReservePrivateRefCountEntry();
+			ResourceOwnerEnlarge(CurrentResourceOwner);
+
+			buf_state = LockBufHdr(buf);
+			if ((buf_state & BM_VALID) && BUF_STATE_GET_REFCOUNT(buf_state) == 0)
+			{
+				PinBuffer_Locked(buf);
+
+				/*
+				 * Write out a dirty page only if the content lock is free
+				 * right now; if it is not, the page stays dirty, and
+				 * InvalidateVictimBuffer() below leaves it in place.
+				 */
+				if ((buf_state & BM_DIRTY) &&
+					BufferLockConditional(b, buf, BUFFER_LOCK_SHARE_EXCLUSIVE))
+				{
+					FlushBuffer(buf, NULL, IOOBJECT_RELATION, IOCONTEXT_NORMAL);
+					BufferLockUnlock(b, buf);
+				}
+
+				/*
+				 * Try to invalidate the page. This can fail if the page is
+				 * concurrently modified; we'll let it be in that case
+				 */
+				(void) InvalidateVictimBuffer(buf);
+				UnpinBuffer(buf);
+			}
+			else
+				UnlockBufHdr(buf);
+		}
 	}
 }
 
@@ -4562,10 +4632,26 @@ FlushBuffer(BufferDesc *buf, SMgrRelation reln, IOObject io_object,
 
 	/* Find smgr relation for buffer */
 	if (reln == NULL)
+	{
+		char		relpersistence;
+
+		if (io_object == IOOBJECT_TEMP_RELATION)
+			relpersistence = RELPERSISTENCE_TEMP;
+		else if (buf->tag.forkNum == INIT_FORKNUM)
+			relpersistence = RELPERSISTENCE_UNLOGGED;
+		else
+		{
+			Assert(io_object == IOOBJECT_RELATION);
+			if (pg_atomic_read_u64(&buf->state) & BM_PERMANENT)
+				relpersistence = RELPERSISTENCE_PERMANENT;
+			else
+				relpersistence = RELPERSISTENCE_UNLOGGED;
+		}
+
 		reln = smgropen(BufTagGetRelFileLocator(&buf->tag), INVALID_PROC_NUMBER,
-						io_object == IOOBJECT_RELATION ?
-						RELPERSISTENCE_PERMANENT :
-						RELPERSISTENCE_UNLOGGED);
+						relpersistence);
+		Assert(reln->smgr_relpersistence == relpersistence);
+	}
 
 	TRACE_POSTGRESQL_BUFFER_FLUSH_START(BufTagGetForkNum(&buf->tag),
 										buf->tag.blockNum,
@@ -4812,7 +4898,7 @@ DropRelationBuffers(SMgrRelation smgr_reln, ForkNumber *forkNum,
 	rlocator = smgr_reln->smgr_rlocator;
 
 	/* If it's a local relation, it's localbuf.c's problem. */
-	if (RelFileLocatorBackendIsTemp(rlocator))
+	if (RelFileLocatorBackendIsTemp(rlocator) || am_wal_redo_postgres)
 	{
 		if (rlocator.backend == MyProcNumber)
 			DropRelationLocalBuffers(rlocator.locator, forkNum, nforks,
@@ -4939,7 +5025,7 @@ DropRelationsAllBuffers(SMgrRelation *smgr_reln, int nlocators)
 	/* If it's a local relation, it's localbuf.c's problem. */
 	for (i = 0; i < nlocators; i++)
 	{
-		if (RelFileLocatorBackendIsTemp(smgr_reln[i]->smgr_rlocator))
+		if (RelFileLocatorBackendIsTemp(smgr_reln[i]->smgr_rlocator) || am_wal_redo_postgres)
 		{
 			if (smgr_reln[i]->smgr_rlocator.backend == MyProcNumber)
 				DropRelationAllLocalBuffers(smgr_reln[i]->smgr_rlocator.locator);
@@ -5203,7 +5289,7 @@ FlushRelationBuffers(Relation rel)
 	BufferDesc *bufHdr;
 	SMgrRelation srel = RelationGetSmgr(rel);
 
-	if (RelationUsesLocalBuffers(rel))
+	if (RelationUsesLocalBuffers(rel) || am_wal_redo_postgres)
 	{
 		for (i = 0; i < NLocBuffer; i++)
 		{
@@ -8754,13 +8840,16 @@ buffer_readv_complete(PgAioHandle *ioh, PgAioResult prior_result,
 	uint64	   *io_data;
 	uint8		handle_data_len;
 
-	if (is_temp)
+	if (!am_wal_redo_postgres)
 	{
-		Assert(td->smgr.relpersistence == RELPERSISTENCE_TEMP);
-		Assert(pgaio_io_get_owner(ioh) == MyProcNumber);
+		if (is_temp)
+		{
+			Assert(td->smgr.relpersistence == RELPERSISTENCE_TEMP);
+			Assert(pgaio_io_get_owner(ioh) == MyProcNumber);
+		}
+		else
+			Assert(td->smgr.relpersistence != RELPERSISTENCE_TEMP);
 	}
-	else
-		Assert(td->smgr.relpersistence != RELPERSISTENCE_TEMP);
 
 	/*
 	 * Iterate over all the buffers affected by this IO and call the
