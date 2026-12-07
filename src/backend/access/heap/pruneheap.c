@@ -2646,6 +2646,13 @@ log_heap_prune_and_freeze(Relation relation, Buffer buffer,
 
 	Assert((vmflags & VISIBILITYMAP_VALID_BITS) == vmflags);
 
+	/*
+	 * NEON: the VM page is registered (as block 1) only together with
+	 * XLHP_VM_ALL_VISIBLE. Neon's WAL decoder accepts a VM block in a prune
+	 * record only with that flag.
+	 */
+	Assert(!do_set_vm || (vmflags & VISIBILITYMAP_ALL_VISIBLE));
+
 	xlrec.flags = 0;
 	regbuf_flags_heap = REGBUF_STANDARD;
 
@@ -2788,6 +2795,16 @@ log_heap_prune_and_freeze(Relation relation, Buffer buffer,
 	if (heap_fpi_allowed)
 	{
 		Assert(BufferIsDirty(buffer));
+		PageSetLSN(heap_page, recptr);
+	}
+	else
+	{
+		/*
+		 * NEON: the heap page is stamped even without an FPI. Neon keeps no
+		 * torn-page protection, and the page LSN must match the one the WAL
+		 * redo process gives the page (see heap_xlog_prune_freeze()),
+		 * otherwise a prefetched page is rejected.
+		 */
 		PageSetLSN(heap_page, recptr);
 	}
 }

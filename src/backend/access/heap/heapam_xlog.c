@@ -236,8 +236,16 @@ heap_xlog_prune_freeze(XLogReaderState *record)
 		 * See log_heap_prune_and_freeze() for commentary on when we set the
 		 * heap page LSN.
 		 */
+		/*
+		 * NEON: despite the comment above, the page LSN is also set when the
+		 * record only sets the VM bits and wal_log_hints is off. Otherwise the
+		 * last written LSN tracked at the compute does not match the LSN the
+		 * WAL redo process gives the page, and a prefetched page is rejected.
+		 * log_heap_prune_and_freeze() stamps the heap page the same way.
+		 */
 		if (do_prune || nplans > 0 ||
-			((vmflags & VISIBILITYMAP_VALID_BITS) && XLogHintBitIsNeeded()))
+			((vmflags & VISIBILITYMAP_VALID_BITS) &&
+			 (true || XLogHintBitIsNeeded())))
 			PageSetLSN(page, lsn);
 
 		/*
