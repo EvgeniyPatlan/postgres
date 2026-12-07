@@ -26,6 +26,9 @@ char	   *BufferBlocks;
 ConditionVariableMinimallyPadded *BufferIOCVArray;
 CkptSortItem *CkptBufferIds;
 
+/* NEON: true in the WAL redo process (postgres --wal-redo) */
+bool		am_wal_redo_postgres = false;
+
 static void BufferManagerShmemRequest(void *arg);
 static void BufferManagerShmemInit(void *arg);
 
