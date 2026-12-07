@@ -62,6 +62,23 @@ heap_xlog_vm_clear(XLogReaderState *record,
 		if (BufferIsValid(vmbuffer))
 			UnlockReleaseBuffer(vmbuffer);
 	}
+	else
+	{
+		/*
+		 * NEON: Neon does not register the VM buffer in
+		 * XLOG_HEAP2_LOCK_UPDATED records (see heap_lock_updated_tuple_rec()),
+		 * so clear the bits from the record flags here, as upstream did
+		 * before VM buffers were registered.  The VM page LSN is not set,
+		 * because the record does not cover the VM page.  This path is also
+		 * taken if the heap page's PD_ALL_VISIBLE was cleared but the VM
+		 * bits were already clear; that is wasted effort, but harmless.
+		 * Callers skip this function in the WAL-redo process.
+		 */
+		visibilitymap_pin(reln, heap_blkno, &vmbuffer);
+		LockBuffer(vmbuffer, BUFFER_LOCK_EXCLUSIVE);
+		visibilitymap_clear(reln, heap_blkno, vmbuffer, flags);
+		UnlockReleaseBuffer(vmbuffer);
+	}
 
 	FreeFakeRelcacheEntry(reln);
 }

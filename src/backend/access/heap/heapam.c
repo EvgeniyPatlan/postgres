@@ -2179,11 +2179,15 @@ heap_insert(Relation relation, HeapTuple tup, CommandId cid,
 		/*
 		 * NEON: upstream registers the VM buffer (HEAP_INSERT_BLKREF_VM) in
 		 * its heap records and sets the VM page LSN.  Neon's RM_NEON heap
-		 * records keep their existing format without a VM block reference:
-		 * VM bit clearing is replayed from the XLH_*_CLEARED flags (the
-		 * WAL-redo process never touches the VM from heap records, see
-		 * am_wal_redo_postgres in heapam_xlog.c), so the VM page LSN is not
-		 * set here either.  Same for the other RM_NEON heap records below.
+		 * records keep their existing format without a VM block reference,
+		 * and the VM page LSN is not set either.  VM bit clearing is
+		 * replayed from the XLH_*_CLEARED flags: the pageserver turns them
+		 * into NeonWalRecord::ClearVisibilityMapFlags records for the VM
+		 * page, and heap redo skips the VM in the WAL-redo process (see
+		 * am_wal_redo_postgres in heapam_xlog.c).  Standard redo (crash
+		 * recovery, replicas) clears the VM bits through the no-block-ref
+		 * path of heap_xlog_vm_clear().  The same applies to the other
+		 * RM_NEON heap records below and to XLOG_HEAP2_LOCK_UPDATED.
 		 */
 		recptr = XLogInsert(RM_NEON_ID, info);
 
@@ -6195,15 +6199,18 @@ l4:
 
 			XLogRegisterData(&xlrec, SizeOfHeapLockUpdated);
 
-			if (cleared_all_frozen)
-				XLogRegisterBuffer(HEAP_LOCK_BLKREF_VM, vmbuffer, 0);
+			/*
+			 * NEON: the VM buffer is not registered (HEAP_LOCK_BLKREF_VM) and
+			 * the VM page LSN is not set, like for the RM_NEON heap records;
+			 * see heap_insert().  The all-frozen clear is replayed from
+			 * XLH_LOCK_ALL_FROZEN_CLEARED: by the pageserver as a
+			 * ClearVisibilityMapFlags record, and by standard redo through
+			 * the no-block-ref path of heap_xlog_vm_clear().
+			 */
 
 			recptr = XLogInsert(RM_HEAP2_ID, XLOG_HEAP2_LOCK_UPDATED);
 
 			PageSetLSN(page, recptr);
-
-			if (cleared_all_frozen)
-				PageSetLSN(BufferGetPage(vmbuffer), recptr);
 		}
 
 		END_CRIT_SECTION();
