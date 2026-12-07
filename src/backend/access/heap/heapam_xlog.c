@@ -19,6 +19,7 @@
 #include "access/visibilitymap.h"
 #include "access/xlog.h"
 #include "access/xlogutils.h"
+#include "miscadmin.h"
 #include "storage/freespace.h"
 #include "storage/standby.h"
 
@@ -276,10 +277,12 @@ heap_xlog_prune_freeze(XLogReaderState *record)
 	 */
 	if (BufferIsValid(buffer))
 	{
-		if ((xlrec.flags & (XLHP_HAS_REDIRECTIONS |
-							XLHP_HAS_DEAD_ITEMS |
-							XLHP_HAS_NOW_UNUSED_ITEMS)) ||
-			(vmflags & VISIBILITYMAP_VALID_BITS))
+		/* NEON: the FSM is not read or written in the WAL redo process */
+		if (!am_wal_redo_postgres &&
+			((xlrec.flags & (XLHP_HAS_REDIRECTIONS |
+							 XLHP_HAS_DEAD_ITEMS |
+							 XLHP_HAS_NOW_UNUSED_ITEMS)) ||
+			 (vmflags & VISIBILITYMAP_VALID_BITS)))
 		{
 			freespace = PageGetHeapFreeSpace(BufferGetPage(buffer));
 			do_update_fsm = true;
@@ -376,7 +379,7 @@ heap_xlog_delete(XLogReaderState *record)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
-	if (xlrec->flags & XLH_DELETE_ALL_VISIBLE_CLEARED)
+	if (xlrec->flags & XLH_DELETE_ALL_VISIBLE_CLEARED && !am_wal_redo_postgres)
 		heap_xlog_vm_clear(record, target_locator,
 						   blkno, HEAP_DELETE_BLKREF_VM,
 						   VISIBILITYMAP_VALID_BITS);
@@ -459,7 +462,7 @@ heap_xlog_insert(XLogReaderState *record)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
-	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
+	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED && !am_wal_redo_postgres)
 		heap_xlog_vm_clear(record, target_locator,
 						   blkno, HEAP_INSERT_BLKREF_VM,
 						   VISIBILITYMAP_VALID_BITS);
@@ -541,7 +544,8 @@ heap_xlog_insert(XLogReaderState *record)
 	 * don't bother to update the FSM in that case, it doesn't need to be
 	 * totally accurate anyway.
 	 */
-	if (action == BLK_NEEDS_REDO && freespace < BLCKSZ / 5)
+	if (action == BLK_NEEDS_REDO && freespace < BLCKSZ / 5
+		&& !am_wal_redo_postgres)
 		XLogRecordPageWithFreeSpace(target_locator, blkno, freespace);
 }
 
@@ -591,7 +595,7 @@ heap_xlog_multi_insert(XLogReaderState *record)
 	 * flag (PD_ALL_VISIBLE) to prevent the heap page from being marked
 	 * all-visible in the VM while its PD_ALL_VISIBLE is clear.
 	 */
-	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
+	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED && !am_wal_redo_postgres)
 		heap_xlog_vm_clear(record, rlocator,
 						   blkno, HEAP_MULTI_INSERT_BLKREF_VM,
 						   VISIBILITYMAP_VALID_BITS);
@@ -728,7 +732,7 @@ heap_xlog_multi_insert(XLogReaderState *record)
 
 		UnlockReleaseBuffer(buffer);
 
-		if (update_fsm)
+		if (update_fsm && !am_wal_redo_postgres)
 			XLogRecordPageWithFreeSpace(rlocator, blkno, freespace);
 	}
 
@@ -834,8 +838,11 @@ heap_xlog_update(XLogReaderState *record, bool hot_update)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
-	has_vm_old = XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_OLD);
-	has_vm_new = XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_NEW);
+	/* NEON: the VM is not touched in the WAL redo process */
+	has_vm_old = !am_wal_redo_postgres &&
+		XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_OLD);
+	has_vm_new = !am_wal_redo_postgres &&
+		XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_NEW);
 
 	if (has_vm_new || has_vm_old)
 		reln = CreateFakeRelcacheEntry(rlocator);
@@ -1099,7 +1106,8 @@ heap_xlog_update(XLogReaderState *record, bool hot_update)
 	 * don't bother to update the FSM in that case, it doesn't need to be
 	 * totally accurate anyway.
 	 */
-	if (newaction == BLK_NEEDS_REDO && !hot_update && freespace < BLCKSZ / 5)
+	if (newaction == BLK_NEEDS_REDO && !hot_update && freespace < BLCKSZ / 5
+		&& !am_wal_redo_postgres)
 		XLogRecordPageWithFreeSpace(rlocator, newblk, freespace);
 }
 
@@ -1160,7 +1168,7 @@ heap_xlog_lock(XLogReaderState *record)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
-	if (xlrec->flags & XLH_LOCK_ALL_FROZEN_CLEARED)
+	if (xlrec->flags & XLH_LOCK_ALL_FROZEN_CLEARED && !am_wal_redo_postgres)
 	{
 		RelFileLocator rlocator;
 		BlockNumber block;
@@ -1233,7 +1241,7 @@ heap_xlog_lock_updated(XLogReaderState *record)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
-	if (xlrec->flags & XLH_LOCK_ALL_FROZEN_CLEARED)
+	if (xlrec->flags & XLH_LOCK_ALL_FROZEN_CLEARED && !am_wal_redo_postgres)
 	{
 		RelFileLocator rlocator;
 		BlockNumber block;
