@@ -331,6 +331,9 @@ XLogInitBufferForRedo(XLogReaderState *record, uint8 block_id)
  * buffers. Therefore, redo routines that update init forks without
  * restoring a full-page image must call this after setting the page LSN and
  * marking the buffer dirty.
+ *
+ * NEON: the WAL-redo process (am_wal_redo_postgres) works on private
+ * buffers, which FlushOneBuffer() can't handle, so don't flush there.
  */
 void
 XLogFlushBufferForRedoIfInit(XLogReaderState *record, uint8 block_id,
@@ -341,7 +344,7 @@ XLogFlushBufferForRedoIfInit(XLogReaderState *record, uint8 block_id,
 	Assert(BufferIsValid(buffer));
 
 	XLogRecGetBlockTag(record, block_id, NULL, &forknum, NULL);
-	if (forknum == INIT_FORKNUM)
+	if (forknum == INIT_FORKNUM && !am_wal_redo_postgres)
 		FlushOneBuffer(buffer);
 }
 
