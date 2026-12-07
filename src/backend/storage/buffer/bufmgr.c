@@ -1998,7 +1998,8 @@ AsyncReadBuffers(ReadBuffersOperation *operation, int *nblocks_progress)
 	if (flags & READ_BUFFERS_SYNCHRONOUSLY)
 		ioh_flags |= PGAIO_HF_SYNCHRONOUS;
 
-	if (persistence == RELPERSISTENCE_TEMP)
+	/* NEON: the WAL redo process reads into local buffers, as on 18 */
+	if (persistence == RELPERSISTENCE_TEMP || am_wal_redo_postgres)
 		ioh_flags |= PGAIO_HF_REFERENCES_LOCAL;
 
 	/*
