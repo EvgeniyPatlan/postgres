@@ -858,10 +858,16 @@ CreatePublication(ParseState *pstate, CreatePublicationStmt *stmt)
 		aclcheck_error(aclresult, OBJECT_DATABASE,
 					   get_database_name(MyDatabaseId));
 
-	/* FOR ALL TABLES and FOR ALL SEQUENCES requires superuser */
-	if (!superuser() && !is_privileged_role())
+	/*
+	 * FOR ALL TABLES and FOR ALL SEQUENCES requires superuser.
+	 *
+	 * NEON: the privileged role may also create FOR ALL TABLES publications,
+	 * as on 18; FOR ALL SEQUENCES stays superuser-only.
+	 */
+	if (!superuser())
 	{
-		if (stmt->for_all_tables || stmt->for_all_sequences)
+		if ((stmt->for_all_tables && !is_privileged_role()) ||
+			stmt->for_all_sequences)
 			ereport(ERROR,
 					errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
 					errmsg("must be superuser to create a FOR ALL TABLES or ALL SEQUENCES publication"));
